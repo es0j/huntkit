@@ -1,6 +1,6 @@
 #!/bin/bash
 # Functional smoke test for every huntkit tool.
-# Usage: docker run --rm -v "$PWD/tests:/tests" --entrypoint bash es0j/huntkit /tests/test-tools.sh
+# Usage: docker run --rm -v "$PWD/tests:/tests" --entrypoint bash esoj/huntkit /tests/test-tools.sh
 # Local target: python http.server on :8000. subfinder/gau/dig/whois need internet.
 T=http://127.0.0.1:8000
 W=/tmp/wl.txt

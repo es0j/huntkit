@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE: es0j/huntkit
+  IMAGE: esoj/huntkit
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
