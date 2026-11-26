@@ -1,89 +1,69 @@
+# ------------------------------
+# Stage 1: Go tools
+# ------------------------------
 FROM ubuntu AS builder
 
-# Environment Variables
-ENV GO111MODULE=on
-ENV GOROOT=/usr/local/go
 ENV GOPATH=/go
-ENV PATH=${GOPATH}/bin:${GOROOT}/bin:${PATH}
+ENV PATH=${GOPATH}/bin:/usr/local/go/bin:${PATH}
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install Essentials
-RUN apt update && \
-  apt install -y --no-install-recommends --fix-missing \
-  wget \
-  tar \
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends \
+  git \
   libpcap-dev \
   gcc \
-  make \
+  libc6-dev \
   ca-certificates && \
-  update-ca-certificates && \
-  apt-get clean && \
   rm -rf /var/lib/apt/lists/*
 
-# Install go
-RUN cd /opt && \
-  ARCH=$( arch | sed s/aarch64/arm64/ | sed s/x86_64/amd64/ ) && \
-  wget https://dl.google.com/go/go1.21.1.linux-${ARCH}.tar.gz && \
-  tar -xvf go1.21.1.linux-${ARCH}.tar.gz && \
-  rm -rf /opt/go1.21.1.linux-${ARCH}.tar.gz && \
-  mv go /usr/local
+# Recent Go toolchain (built against the same glibc as the final image)
+COPY --from=golang:1.26 /usr/local/go /usr/local/go
 
-# dalfox
-RUN go install github.com/hahwul/dalfox/v2@latest
+# -trimpath -s -w: strip symbols/DWARF -> ~30% smaller binaries
+RUN for pkg in \
+    github.com/hahwul/dalfox/v2@latest \
+    github.com/ffuf/ffuf@latest \
+    github.com/lc/gau/v2/cmd/gau@latest \
+    github.com/projectdiscovery/httpx/cmd/httpx@latest \
+    github.com/projectdiscovery/nuclei/v2/cmd/nuclei@latest \
+    github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
+    github.com/tomnomnom/unfurl@latest \
+    github.com/OJ/gobuster/v3@latest \
+    github.com/projectdiscovery/naabu/v2/cmd/naabu@latest \
+  ; do go install -trimpath -ldflags="-s -w" "$pkg" || exit 1; done
 
-# fuff
-RUN go install github.com/ffuf/ffuf@latest
-
-# gau
-RUN go install github.com/lc/gau/v2/cmd/gau@latest
-
-# httpx
-RUN go install -v github.com/projectdiscovery/httpx/cmd/httpx@latest
-
-# nuclei
-RUN go install -v github.com/projectdiscovery/nuclei/v2/cmd/nuclei@latest
-
-# subfinder
-RUN go install -v github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest
-
-# unfurl
-RUN go install -v github.com/tomnomnom/unfurl@latest
-
-#gobuster
-RUN go install github.com/OJ/gobuster/v3@latest
-
-#naabu
-RUN go install -v github.com/projectdiscovery/naabu/v2/cmd/naabu@latest
-
-#aquatone
-RUN GO111MODULE=off go install github.com/shelld3v/aquatone@latest
+# aquatone has replace directives in go.mod, so `go install @latest` is refused
+RUN git clone --depth 1 https://github.com/shelld3v/aquatone /tmp/aquatone && \
+  cd /tmp/aquatone && \
+  go build -trimpath -ldflags="-s -w" -o /go/bin/aquatone . && \
+  rm -rf /tmp/aquatone
 
 
-# Stage 2: Final minimal image
+# ------------------------------
+# Stage 2: Final image
+# ------------------------------
 FROM ubuntu
 
 LABEL maintainer="es0j"
 
-# Environment Variables
 ENV HOME=/root
 ENV TOOLS="/opt"
 ENV ADDONS="/usr/share/addons"
 ENV WORDLISTS="/usr/share/wordlists"
+# /usr/bin first: the Go httpx must win over the Python httpx CLI pulled in by dirsearch
 ENV PATH=/usr/bin:${PATH}
 ENV DEBIAN_FRONTEND=noninteractive
+ENV PIP_NO_CACHE_DIR=1
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Create working dirs
 WORKDIR /root
-RUN mkdir $WORDLISTS && mkdir $ADDONS
+RUN mkdir -p $WORDLISTS $ADDONS
 
-
-# ------------------------------
-# --- Common Dependencies ---
-# ------------------------------
-
-# Install Essentials
-RUN apt update && \
-  apt install -y --no-install-recommends --fix-missing \
+# System packages + wpscan (build deps are removed in the same layer)
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends \
+  ca-certificates \
   dnsutils \
   git \
   jq \
@@ -92,128 +72,71 @@ RUN apt update && \
   python3-pip \
   wget \
   whois \
-  make \
-  gcc \
-  && apt-get clean && \
-  rm -rf /var/lib/apt/lists/*
-
-
-  # Install tools & dependencies
-RUN apt-get update && \
-  apt-get install -y --no-install-recommends --fix-missing \
   dirb \
   nmap \
   hydra \
-  sqlmap\
-  # wpscan
-  libcurl4-openssl-dev \
-  libxml2 \
-  libxml2-dev \
-  libxslt1-dev \
-  ruby-dev \
-  chromium-browser \
-  zlib1g-dev && \
+  sqlmap \
+  libpcap0.8t64 \
+  ruby \
+  libcurl4t64 \
+  libxslt1.1 \
+  zlib1g && \
+  BUILD_DEPS="gcc make ruby-dev libcurl4-openssl-dev libxml2-dev libxslt1-dev zlib1g-dev" && \
+  apt-get install -y --no-install-recommends $BUILD_DEPS && \
+  gem install --no-document wpscan && \
+  apt-get purge -y --auto-remove $BUILD_DEPS && \
+  rm -rf /var/lib/gems/*/cache /root/.gem /root/.local/share/gem && \
   apt-get clean && \
-  rm -rf /var/lib/apt/lists/*
-
-
-RUN gem install wpscan
+  rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*
 
 # ------------------------------
 # --- Wordlists ---
 # ------------------------------
 
-# seclists
-RUN  git clone --depth 1 https://github.com/danielmiessler/SecLists.git $WORDLISTS/seclists && \
+RUN git clone --depth 1 https://github.com/danielmiessler/SecLists.git $WORDLISTS/seclists && \
   rm -rf $WORDLISTS/seclists/.git
-
-# Install Python common dependencies
-#RUN python3 -m pip install --upgrade --break-system-packages paramiko
 
 # ------------------------------
 # --- Tools ---
 # ------------------------------
 
-#httpx
-COPY --from=builder /go/bin/httpx /usr/bin/httpx
+COPY --from=builder /go/bin/ /usr/bin/
 
-COPY --from=builder /go/bin/ffuf /usr/bin/ffuf
-
-COPY --from=builder /go/bin/nuclei /usr/bin/nuclei
-
-COPY --from=builder /go/bin/dalfox /usr/bin/dalfox
-
-COPY --from=builder /go/bin/gau /usr/bin/gau
-
-COPY --from=builder /go/bin/subfinder /usr/bin/subfinder
-
-COPY --from=builder /go/bin/unfurl /usr/bin/unfurl
-
-COPY --from=builder /go/bin/gobuster /usr/bin/gobuster
-
-COPY --from=builder /go/bin/naabu /usr/bin/naabu
-
-COPY --from=builder /go/bin/aquatone /usr/bin/aquatone
-# wafw00f
-RUN python3 -m pip install --break-system-packages wafw00f
-
-# wfuzz
-# RUN pip install wfuzz
-
-# whatweb
-RUN git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git $TOOLS/whatweb && \
-  cd $TOOLS/whatweb && \
-  chmod a+x whatweb && \
+# wafw00f, whatweb, eyeballer, dirsearch
+RUN python3 -m pip install wafw00f && \
+  git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git $TOOLS/whatweb && \
+  chmod a+x $TOOLS/whatweb/whatweb && \
   ln -sf $TOOLS/whatweb/whatweb /usr/local/bin/whatweb && \
-  rm -rf $TOOLS/.git
-
-# eyeballer
-RUN git clone --depth 1 https://github.com/BishopFox/eyeballer $TOOLS/eyeballer && \
+  rm -rf $TOOLS/whatweb/.git && \
+  \
+  git clone --depth 1 https://github.com/BishopFox/eyeballer $TOOLS/eyeballer && \
   cd $TOOLS/eyeballer && \
-  python3 -m pip install --break-system-packages -r requirements.txt  && \
+  # GPU is never available here: on amd64 the CPU-only wheel is ~1 GB smaller
+  if [ "$(uname -m)" = "x86_64" ]; then sed -i 's/^tensorflow$/tensorflow-cpu/' requirements.txt; fi && \
+  python3 -m pip install -r requirements.txt && \
   chmod a+x eyeballer.py && \
   ln -sf $TOOLS/eyeballer/eyeballer.py /usr/local/bin/eyeballer && \
-  wget https://github.com/BishopFox/eyeballer/releases/download/3.0/bishop-fox-pretrained-v3.h5 && \
-  rm -rf $TOOLS/.git
-
-# dirsearch
-RUN git clone --depth 1 https://github.com/maurosoria/dirsearch.git $TOOLS/dirsearch && \
+  wget -q https://github.com/BishopFox/eyeballer/releases/download/3.0/bishop-fox-pretrained-v3.h5 && \
+  rm -rf $TOOLS/eyeballer/.git && \
+  \
+  git clone --depth 1 https://github.com/maurosoria/dirsearch.git $TOOLS/dirsearch && \
   cd $TOOLS/dirsearch && \
-  python3 -m pip install --break-system-packages -r requirements.txt  && \
+  python3 -m pip install -r requirements.txt && \
   chmod a+x dirsearch.py && \
-  ln -sf $TOOLS/dirsearch/dirsearch.py /usr/local/bin/dirsearch  && \
-  rm -rf $TOOLS/.git
+  ln -sf $TOOLS/dirsearch/dirsearch.py /usr/local/bin/dirsearch && \
+  rm -rf $TOOLS/dirsearch/.git && \
+  \
+  # C++ headers only used to compile custom TF ops (~300 MB)
+  rm -rf /usr/local/lib/python3*/dist-packages/tensorflow/include && \
+  find /usr/local/lib/python3* -depth -name __pycache__ -type d -exec rm -rf {} + && \
+  rm -rf /root/.cache
 
+# Symlink other wordlists / addons
+RUN ln -sf /usr/share/dirb/wordlists $WORDLISTS/dirb && \
+  ln -sf /usr/share/nmap/nselib/data/passwords.lst $WORDLISTS/nmap.lst && \
+  ln -s /usr/share/nmap/scripts/ $ADDONS/nmap
 
-#COPY SecLists/Discovery $WORDLISTS/seclists/
-
-# Symlink other wordlists
-RUN ln -sf $( find /go/pkg/mod/github.com/\!o\!w\!a\!s\!p/\!amass -name wordlists ) $WORDLISTS/amass && \
-  #ln -sf /usr/share/brutespray/wordlist $WORDLISTS/brutespray && \
-  ln -sf /usr/share/dirb/wordlists $WORDLISTS/dirb && \
-  #ln -sf /usr/share/setoolkit/src/fasttrack/wordlist.txt $WORDLISTS/fasttrack.txt && \
-  #ln -sf /opt/metasploit-framework/embedded/framework/data/wordlists $WORDLISTS/metasploit && \
-  ln -sf /usr/share/nmap/nselib/data/passwords.lst $WORDLISTS/nmap.lst 
-  #ln -sf /etc/theHarvester/wordlists $WORDLISTS/theharvester
-
-# ------------------------------
-# --- Other utilities ---
-# ------------------------------
-
-# Copy the startup script across
 COPY ./startup.sh /startup.sh
 
-# ------------------------------
-# --- Config ---
-# ------------------------------
-
-# Easier to access list of nmap scripts
-RUN ln -s /usr/share/nmap/scripts/ $ADDONS/nmap
-
-# ------------------------------
-# --- Finished ---
-# ------------------------------
-
-# Start up commands
 ENTRYPOINT ["bash", "/startup.sh"]
 CMD ["/bin/bash"]
