@@ -34,8 +34,8 @@ run wafw00f   'No WAF|behind'    "wafw00f $T"
 run sqlmap    'not injectable|do not appear|all tested parameters' "sqlmap -u '$T/?id=1' --batch --level 1 --risk 1 --technique=B --flush-session"
 run hydra     'valid password|completed'  "hydra -l a -p b -s 8000 127.0.0.1 http-get /"
 run wpscan    'does not seem to be running WordPress|Scan Aborted|WordPress' "wpscan --url $T --no-banner --disable-tls-checks"
-# no Chromium in the image: aquatone runs and writes its report, screenshots fail
-run aquatone  'aquatone_report.html' "echo $T | aquatone -out /tmp/aq -silent; ls /tmp/aq"
+run chromium  '^CHROMIUM_OK$'    "cd /tmp && chromium --headless --disable-gpu --screenshot=/tmp/c.png $T; [ \"\$(head -c 4 /tmp/c.png | tail -c 3)\" = PNG ] && echo CHROMIUM_OK"
+run aquatone  '\.png'            "echo $T | aquatone -out /tmp/aq -silent; ls /tmp/aq/screenshots/"
 run eyeballer 'old_looking|login|homepage|custom404|parked|Pred' "python3 -c \"from PIL import Image; Image.new('RGB',(800,600),'white').save('/tmp/shot.png')\" && cd /opt/eyeballer && ./eyeballer.py --weights bishop-fox-pretrained-v3.h5 predict /tmp/shot.png"
 # passive / internet-dependent
 run subfinder 'hackerone\.com'    "subfinder -d hackerone.com -silent -timeout 20 -max-time 2 | head -5"

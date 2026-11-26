@@ -102,6 +102,32 @@ RUN git clone --depth 1 https://github.com/danielmiessler/SecLists.git $WORDLIST
 
 COPY --from=builder /go/bin/ /usr/bin/
 
+# Headless Chromium for aquatone (Chrome for Testing "chrome-headless-shell", amd64).
+# Wrapper adds --no-sandbox since the container runs as root; chromedp finds it as `chromium`.
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends \
+  libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 \
+  libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libasound2t64 \
+  libpango-1.0-0 libcairo2 libexpat1 fonts-liberation && \
+  # libgbm.so.1 must exist for the loader, but its Mesa/LLVM deps (~180 MB) are only
+  # used with a GPU; aquatone runs with --disable-gpu, so ship just the library.
+  cd /tmp && apt-get download libgbm1 && dpkg -x libgbm1_*.deb /tmp/gbm && \
+  cp -a /tmp/gbm/usr/lib/*-linux-gnu/libgbm.so.1* /usr/local/lib/ && ldconfig && \
+  rm -rf /tmp/gbm /tmp/libgbm1_*.deb && cd / && \
+  URL=$(wget -qO- https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json | \
+    jq -r '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform=="linux64") | .url') && \
+  wget -q -O /tmp/chs.zip "$URL" && \
+  python3 -m zipfile -e /tmp/chs.zip /opt/ && \
+  mv /opt/chrome-headless-shell-linux64 /opt/chromium && \
+  chmod -R a+rX /opt/chromium && chmod a+x /opt/chromium/chrome-headless-shell && \
+  rm /tmp/chs.zip && \
+  if ldd /opt/chromium/chrome-headless-shell | grep 'not found'; then exit 1; fi && \
+  printf '#!/bin/sh\nexec /opt/chromium/chrome-headless-shell --no-sandbox "$@"\n' > /usr/local/bin/chromium && \
+  chmod +x /usr/local/bin/chromium && \
+  ln -s /usr/local/bin/chromium /usr/local/bin/chromium-browser && \
+  apt-get clean && \
+  rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
 # wafw00f, whatweb, eyeballer, dirsearch
 RUN python3 -m pip install wafw00f && \
   git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git $TOOLS/whatweb && \
