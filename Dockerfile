@@ -163,6 +163,8 @@ RUN python3 -m pip install wafw00f && \
   \
   # C++ headers only used to compile custom TF ops (~300 MB)
   rm -rf /usr/local/lib/python3*/dist-packages/tensorflow/include && \
+  # libclang (~60 MB) is a declared TF dependency but never loaded at runtime
+  python3 -m pip uninstall -y libclang && \
   find /usr/local/lib/python3* -depth -name __pycache__ -type d -exec rm -rf {} + && \
   rm -rf /root/.cache
 
