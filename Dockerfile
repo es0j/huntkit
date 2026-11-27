@@ -147,8 +147,6 @@ RUN python3 -m pip install wafw00f && \
   printf '#!/bin/sh\nexec %s --no-sandbox "$@"\n' "$CHS" > /usr/local/bin/chromium && \
   chmod +x /usr/local/bin/chromium && \
   ln -s /usr/local/bin/chromium /usr/local/bin/chromium-browser && \
-  # were in the previous published image (installed outside any Dockerfile); kept for compatibility
-  python3 -m pip install mysql-connector-python 'psycopg[binary]' && \
   chmod a+x eyeballer.py && \
   ln -sf $TOOLS/eyeballer/eyeballer.py /usr/local/bin/eyeballer && \
   wget -q https://github.com/BishopFox/eyeballer/releases/download/3.0/bishop-fox-pretrained-v3.h5 && \

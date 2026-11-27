@@ -43,7 +43,6 @@ run gf        'Usage|list|^$|patterns' "gf -list; echo rc=\$?"
 run qsreplace 'q=FUZZ'           "echo 'https://example.com/?q=1' | qsreplace FUZZ"
 run eyeballer-url '\"url\": \"http://127.0.0.1:8000\"' "cd /opt/eyeballer && ./eyeballer.py --weights bishop-fox-pretrained-v3.h5 predict-url $T 2>/dev/null"
 run playwright 'Version'         "playwright --version"
-run py-db     '^DB_OK$'          "python3 -c 'import mysql.connector, psycopg; print(\"DB_OK\")'"
 run ssh       'OpenSSH'          "ssh -V"
 run custom-wl 'common_wp_pass'   "ls \$WORDLISTS/custom"
 # passive / internet-dependent
