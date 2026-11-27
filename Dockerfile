@@ -30,6 +30,9 @@ RUN for pkg in \
     github.com/tomnomnom/unfurl@latest \
     github.com/OJ/gobuster/v3@latest \
     github.com/projectdiscovery/naabu/v2/cmd/naabu@latest \
+    github.com/projectdiscovery/katana/cmd/katana@latest \
+    github.com/tomnomnom/gf@latest \
+    github.com/tomnomnom/qsreplace@latest \
   ; do go install -trimpath -ldflags="-s -w" "$pkg" || exit 1; done
 
 # aquatone has replace directives in go.mod, so `go install @latest` is refused
@@ -68,6 +71,7 @@ RUN apt-get update && \
   git \
   jq \
   net-tools \
+  openssh-client \
   python3 \
   python3-pip \
   wget \
@@ -81,6 +85,7 @@ RUN apt-get update && \
   libcurl4t64 \
   libxslt1.1 \
   zlib1g && \
+  # only needed to compile wpscan's native gems; no tool needs them at runtime
   BUILD_DEPS="gcc make ruby-dev libcurl4-openssl-dev libxml2-dev libxslt1-dev zlib1g-dev" && \
   apt-get install -y --no-install-recommends $BUILD_DEPS && \
   gem install --no-document wpscan && \
@@ -96,14 +101,15 @@ RUN apt-get update && \
 RUN git clone --depth 1 https://github.com/danielmiessler/SecLists.git $WORDLISTS/seclists && \
   rm -rf $WORDLISTS/seclists/.git
 
+COPY wordlists/common_wp_pass.txt wordlists/common_wp_user.txt $WORDLISTS/custom/
+
 # ------------------------------
 # --- Tools ---
 # ------------------------------
 
 COPY --from=builder /go/bin/ /usr/bin/
 
-# Headless Chromium for aquatone (Chrome for Testing "chrome-headless-shell", amd64).
-# Wrapper adds --no-sandbox since the container runs as root; chromedp finds it as `chromium`.
+# Runtime libs for headless Chromium (used by aquatone, katana -headless and eyeballer predict-url)
 RUN apt-get update && \
   apt-get install -y --no-install-recommends \
   libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3 \
@@ -113,33 +119,36 @@ RUN apt-get update && \
   # used with a GPU; aquatone runs with --disable-gpu, so ship just the library.
   cd /tmp && apt-get download libgbm1 && dpkg -x libgbm1_*.deb /tmp/gbm && \
   cp -a /tmp/gbm/usr/lib/*-linux-gnu/libgbm.so.1* /usr/local/lib/ && ldconfig && \
-  rm -rf /tmp/gbm /tmp/libgbm1_*.deb && cd / && \
-  URL=$(wget -qO- https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json | \
-    jq -r '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform=="linux64") | .url') && \
-  wget -q -O /tmp/chs.zip "$URL" && \
-  python3 -m zipfile -e /tmp/chs.zip /opt/ && \
-  mv /opt/chrome-headless-shell-linux64 /opt/chromium && \
-  chmod -R a+rX /opt/chromium && chmod a+x /opt/chromium/chrome-headless-shell && \
-  rm /tmp/chs.zip && \
-  if ldd /opt/chromium/chrome-headless-shell | grep 'not found'; then exit 1; fi && \
-  printf '#!/bin/sh\nexec /opt/chromium/chrome-headless-shell --no-sandbox "$@"\n' > /usr/local/bin/chromium && \
-  chmod +x /usr/local/bin/chromium && \
-  ln -s /usr/local/bin/chromium /usr/local/bin/chromium-browser && \
+  rm -rf /tmp/gbm /tmp/libgbm1_*.deb && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
 
-# wafw00f, whatweb, eyeballer, dirsearch
+# Playwright keeps its browser here (shared by every tool via the `chromium` wrapper)
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+
+# wafw00f, whatweb, eyeballer (es0j fork: adds `predict-url` via Playwright), dirsearch
 RUN python3 -m pip install wafw00f && \
   git clone --depth 1 https://github.com/urbanadventurer/WhatWeb.git $TOOLS/whatweb && \
   chmod a+x $TOOLS/whatweb/whatweb && \
   ln -sf $TOOLS/whatweb/whatweb /usr/local/bin/whatweb && \
   rm -rf $TOOLS/whatweb/.git && \
   \
-  git clone --depth 1 https://github.com/BishopFox/eyeballer $TOOLS/eyeballer && \
+  git clone --depth 1 https://github.com/es0j/eyeballer $TOOLS/eyeballer && \
   cd $TOOLS/eyeballer && \
   # GPU is never available here: on amd64 the CPU-only wheel is ~1 GB smaller
   if [ "$(uname -m)" = "x86_64" ]; then sed -i 's/^tensorflow$/tensorflow-cpu/' requirements.txt; fi && \
   python3 -m pip install -r requirements.txt && \
+  # One headless Chromium for everything: Playwright's headless shell. The `chromium`
+  # wrapper adds --no-sandbox (container runs as root) and is what aquatone/katana find.
+  playwright install --only-shell chromium && \
+  CHS=$(find $PLAYWRIGHT_BROWSERS_PATH -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1) && \
+  test -x "$CHS" && \
+  if ldd "$CHS" | grep 'not found'; then exit 1; fi && \
+  printf '#!/bin/sh\nexec %s --no-sandbox "$@"\n' "$CHS" > /usr/local/bin/chromium && \
+  chmod +x /usr/local/bin/chromium && \
+  ln -s /usr/local/bin/chromium /usr/local/bin/chromium-browser && \
+  # were in the previous published image (installed outside any Dockerfile); kept for compatibility
+  python3 -m pip install mysql-connector-python 'psycopg[binary]' && \
   chmod a+x eyeballer.py && \
   ln -sf $TOOLS/eyeballer/eyeballer.py /usr/local/bin/eyeballer && \
   wget -q https://github.com/BishopFox/eyeballer/releases/download/3.0/bishop-fox-pretrained-v3.h5 && \
@@ -162,7 +171,6 @@ RUN ln -sf /usr/share/dirb/wordlists $WORDLISTS/dirb && \
   ln -sf /usr/share/nmap/nselib/data/passwords.lst $WORDLISTS/nmap.lst && \
   ln -s /usr/share/nmap/scripts/ $ADDONS/nmap
 
-COPY ./startup.sh /startup.sh
-
-ENTRYPOINT ["bash", "/startup.sh"]
+# No ENTRYPOINT on purpose: pipelines run `docker run esoj/huntkit <tool> ...` and parse
+# stdout, so nothing (e.g. the startup.sh banner) may be printed before the tool's output.
 CMD ["/bin/bash"]

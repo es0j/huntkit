@@ -56,8 +56,13 @@ jobs:
       - name: Image size
         run: docker image ls "$IMAGE"
 
+      - name: Stdout must contain only the command's output (no banner/entrypoint noise)
+        run: |
+          out=$(docker run --rm "$IMAGE:latest" echo hello)
+          [ "$out" = "hello" ] || { echo "unexpected stdout:"; echo "$out"; exit 1; }
+
       - name: Test all tools
-        run: docker run --rm -v "$PWD/tests:/tests:ro" --entrypoint bash "$IMAGE:latest" /tests/test-tools.sh
+        run: docker run --rm -v "$PWD/tests:/tests:ro" "$IMAGE:latest" bash /tests/test-tools.sh
 
       # Only reached when every tool test passed; PRs stop after testing.
       - name: Log in to Docker Hub
